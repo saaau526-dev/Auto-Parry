@@ -290,63 +290,48 @@ for i, distance in ipairs(DISTANCES) do
 	end)
 end
 
--- プレイヤー参加直後（1.5秒以内）にそのプレイヤー名/表示名で増えた分だけ除外
-local lastJoinedPlayer = nil
-local lastJoinedAt = 0
+-- Workspace.Alive の中身が減ったら距離を30に自動で戻す
+local aliveAddConn = nil
+local aliveRemoveConn = nil
+local lastAliveCount = 0
 
-Players.PlayerAdded:Connect(function(plr)
-	lastJoinedPlayer = plr
-	lastJoinedAt = os.clock()
-end)
-
-local function isJoinedPlayerDeadEntry(child)
-	if not lastJoinedPlayer or (os.clock() - lastJoinedAt) > 1.5 then
-		return false
+local function bindAliveFolder(aliveFolder)
+	if aliveAddConn then
+		aliveAddConn:Disconnect()
+		aliveAddConn = nil
 	end
-	local name = lastJoinedPlayer.Name
-	local disp = lastJoinedPlayer.DisplayName
-	if child and (child.Name == name or child.Name == disp) then
-		return true
+	if aliveRemoveConn then
+		aliveRemoveConn:Disconnect()
+		aliveRemoveConn = nil
 	end
-	if child and child:IsA("ValueBase") then
-		local valStr = tostring(child.Value)
-		if valStr == name or valStr == disp then
-			return true
-		end
-	end
-	return false
-end
-
--- Workspace.Dead の中身が増えたら距離を30に自動で戻す（参加時増加は除外）
-local deadConnection = nil
-local function bindDeadFolder(deadFolder)
-	if deadConnection then
-		deadConnection:Disconnect()
-		deadConnection = nil
-	end
-	if not deadFolder then
+	if not aliveFolder then
 		return
 	end
 
-	local lastCount = #deadFolder:GetChildren()
-	deadConnection = deadFolder.ChildAdded:Connect(function(child)
-		local currentCount = #deadFolder:GetChildren()
-		local increased = currentCount > lastCount
-		lastCount = currentCount
+	lastAliveCount = #aliveFolder:GetChildren()
 
-		if increased and not isJoinedPlayerDeadEntry(child) then
+	aliveAddConn = aliveFolder.ChildAdded:Connect(function()
+		lastAliveCount = #aliveFolder:GetChildren()
+	end)
+
+	aliveRemoveConn = aliveFolder.ChildRemoved:Connect(function()
+		local currentCount = #aliveFolder:GetChildren()
+		if currentCount < lastAliveCount then
+			lastAliveCount = currentCount
 			setSelectedDistance(30)
+		else
+			lastAliveCount = currentCount
 		end
 	end)
 end
 
-local initialDeadFolder = workspace:FindFirstChild("Dead")
-if initialDeadFolder then
-	bindDeadFolder(initialDeadFolder)
+local initialAliveFolder = workspace:FindFirstChild("Alive")
+if initialAliveFolder then
+	bindAliveFolder(initialAliveFolder)
 end
 workspace.ChildAdded:Connect(function(child)
-	if child.Name == "Dead" then
-		bindDeadFolder(child)
+	if child.Name == "Alive" then
+		bindAliveFolder(child)
 	end
 end)
 
