@@ -290,37 +290,29 @@ for i, distance in ipairs(DISTANCES) do
 	end)
 end
 
--- プレイヤー参加直後のDead増加を除外するための管理
-local JOIN_GRACE_SECONDS = 5.0
-local recentJoinUntil = 0
-local trackedPlayerNames = {}
-
-local function markRecentJoin(player)
-	recentJoinUntil = math.max(recentJoinUntil, os.clock() + JOIN_GRACE_SECONDS)
-	if player then
-		trackedPlayerNames[player.Name] = true
-		trackedPlayerNames[player.DisplayName] = true
-	end
-end
-
-for _, plr in ipairs(Players:GetPlayers()) do
-	trackedPlayerNames[plr.Name] = true
-	trackedPlayerNames[plr.DisplayName] = true
-end
+-- プレイヤー参加直後（1.5秒以内）にそのプレイヤー名/表示名で増えた分だけ除外
+local lastJoinedPlayer = nil
+local lastJoinedAt = 0
 
 Players.PlayerAdded:Connect(function(plr)
-	markRecentJoin(plr)
+	lastJoinedPlayer = plr
+	lastJoinedAt = os.clock()
 end)
 
-local function isPlayerJoinEntry(child)
-	if os.clock() <= recentJoinUntil then
+local function isJoinedPlayerDeadEntry(child)
+	if not lastJoinedPlayer or (os.clock() - lastJoinedAt) > 1.5 then
+		return false
+	end
+	local name = lastJoinedPlayer.Name
+	local disp = lastJoinedPlayer.DisplayName
+	if child and (child.Name == name or child.Name == disp) then
 		return true
 	end
-	if child and trackedPlayerNames[child.Name] then
-		return true
-	end
-	if child and child:IsA("ValueBase") and trackedPlayerNames[tostring(child.Value)] then
-		return true
+	if child and child:IsA("ValueBase") then
+		local valStr = tostring(child.Value)
+		if valStr == name or valStr == disp then
+			return true
+		end
 	end
 	return false
 end
@@ -342,7 +334,7 @@ local function bindDeadFolder(deadFolder)
 		local increased = currentCount > lastCount
 		lastCount = currentCount
 
-		if increased and not isPlayerJoinEntry(child) then
+		if increased and not isJoinedPlayerDeadEntry(child) then
 			setSelectedDistance(30)
 		end
 	end)
