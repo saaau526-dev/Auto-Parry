@@ -1,0 +1,700 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local BallsFolder = workspace:WaitForChild("Balls")
+
+-- Auto Parry 設定
+local DISTANCES = {30, 50, 75, 100, 999}
+local selectedDistance = 50
+
+local enabled = true
+local isPressing = false
+local ballStates = {}
+
+-- サイクルモード設定
+local TRIGGER_KEY = Enum.KeyCode.G -- サイクル全体の有効/無効を切り替えるキー
+local TARGET_KEY = Enum.KeyCode.F  -- サイクルONになったときに押すキー
+local CYCLE_INTERVAL = 0.0001    -- ON/OFFを切り替える間隔（秒）
+
+local cycleEnabled = false
+local cycleIsOn = false
+local cycleElapsed = 0
+
+-- FOVスライダー設定
+local MIN_FOV = 50
+local MAX_FOV = 120
+local currentFov = math.clamp((workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView) or 70, MIN_FOV, MAX_FOV)
+
+-- キーバインド（30, 50, 75, 100, 999）
+local Keybinds = {
+	[30] = Enum.KeyCode.One,
+	[50] = Enum.KeyCode.Two,
+	[75] = Enum.KeyCode.Three,
+	[100] = Enum.KeyCode.Four,
+	[999] = Enum.KeyCode.Five
+}
+
+local waitingForKey = nil
+
+local function getRootPart()
+	local character = LocalPlayer.Character
+	if not character then
+		return nil
+	end
+
+	return character:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHighlight(ball)
+	local direct = ball:FindFirstChildWhichIsA("Highlight", true)
+	if direct then
+		return direct
+	end
+	if ball.Parent and ball.Parent ~= BallsFolder then
+		return ball.Parent:FindFirstChildWhichIsA("Highlight", true)
+	end
+	return nil
+end
+
+-- 赤色Highlightの厳密め判定（常時誤発火を防ぐ）
+local function isRedHighlight(ball)
+	local highlight = getHighlight(ball)
+	if not highlight or not highlight.Enabled then
+		return false
+	end
+
+	local c = highlight.FillColor
+	return (c.R > 0.75 and c.G < 0.25 and c.B < 0.25)
+end
+
+local function pressFKeyOnce(holdDuration, cooldownDuration)
+	if isPressing then
+		return
+	end
+
+	isPressing = true
+
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, TARGET_KEY, false, game)
+		task.wait(holdDuration or 0.04)
+		VirtualInputManager:SendKeyEvent(false, TARGET_KEY, false, game)
+	end)
+
+	task.wait(cooldownDuration or 0.18)
+	isPressing = false
+end
+
+-- カラーパレット
+local THEME = {
+	bgTop = Color3.fromRGB(22, 26, 36),
+	bgBottom = Color3.fromRGB(13, 15, 22),
+	header = Color3.fromRGB(29, 34, 48),
+	card = Color3.fromRGB(26, 30, 42),
+	border = Color3.fromRGB(64, 74, 98),
+	accent = Color3.fromRGB(56, 152, 255),
+	accentSoft = Color3.fromRGB(125, 211, 252),
+	onGreen = Color3.fromRGB(28, 163, 92),
+	offRed = Color3.fromRGB(168, 46, 58),
+	idleBtn = Color3.fromRGB(40, 46, 62),
+	textMain = Color3.fromRGB(244, 247, 255),
+	textSub = Color3.fromRGB(154, 165, 190),
+}
+
+-- 既存GUI削除
+local oldGui = CoreGui:FindFirstChild("AutoParryGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+-- GUI作成
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AutoParryGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = CoreGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 380, 0, 366)
+MainFrame.Position = UDim2.new(0.5, -190, 0.5, -183)
+MainFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+
+local Corner = Instance.new("UICorner")
+Corner.CornerRadius = UDim.new(0, 12)
+Corner.Parent = MainFrame
+
+local BgGradient = Instance.new("UIGradient")
+BgGradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, THEME.bgTop),
+	ColorSequenceKeypoint.new(1, THEME.bgBottom),
+})
+BgGradient.Rotation = 90
+BgGradient.Parent = MainFrame
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = THEME.border
+MainStroke.Thickness = 1.5
+MainStroke.Parent = MainFrame
+
+local TitleBar = Instance.new("TextLabel")
+TitleBar.Name = "TitleBar"
+TitleBar.Size = UDim2.new(1, 0, 0, 38)
+TitleBar.BackgroundColor3 = THEME.header
+TitleBar.BorderSizePixel = 0
+TitleBar.Text = "  PARRY NEXUS  ·  AUTO & FOV"
+TitleBar.TextColor3 = THEME.textMain
+TitleBar.TextSize = 15
+TitleBar.TextXAlignment = Enum.TextXAlignment.Left
+TitleBar.Font = Enum.Font.GothamBold
+TitleBar.Parent = MainFrame
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 12)
+TitleCorner.Parent = TitleBar
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Name = "StatusLabel"
+StatusLabel.Size = UDim2.new(1, -24, 0, 22)
+StatusLabel.Position = UDim2.new(0, 12, 0, 44)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "Detect: ON | Cycle(G): OFF"
+StatusLabel.TextColor3 = Color3.fromRGB(110, 245, 165)
+StatusLabel.TextSize = 12
+StatusLabel.Font = Enum.Font.RobotoMono
+StatusLabel.Parent = MainFrame
+
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Name = "ToggleButton"
+ToggleButton.Size = UDim2.new(1, -24, 0, 32)
+ToggleButton.Position = UDim2.new(0, 12, 0, 70)
+ToggleButton.BackgroundColor3 = THEME.onGreen
+ToggleButton.BorderSizePixel = 0
+ToggleButton.Text = "DETECT : ON"
+ToggleButton.TextColor3 = THEME.textMain
+ToggleButton.TextSize = 13
+ToggleButton.Font = Enum.Font.GothamBold
+ToggleButton.Parent = MainFrame
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 8)
+ToggleCorner.Parent = ToggleButton
+
+-- 距離セクションカード
+local DistCard = Instance.new("Frame")
+DistCard.Size = UDim2.new(1, -24, 0, 68)
+DistCard.Position = UDim2.new(0, 12, 0, 110)
+DistCard.BackgroundColor3 = THEME.card
+DistCard.BorderSizePixel = 0
+DistCard.Parent = MainFrame
+
+Instance.new("UICorner", DistCard).CornerRadius = UDim.new(0, 9)
+
+local DistStroke = Instance.new("UIStroke", DistCard)
+DistStroke.Color = Color3.fromRGB(48, 56, 76)
+DistStroke.Thickness = 1
+
+local DistanceLabel = Instance.new("TextLabel")
+DistanceLabel.Size = UDim2.new(1, -20, 0, 20)
+DistanceLabel.Position = UDim2.new(0, 10, 0, 6)
+DistanceLabel.BackgroundTransparency = 1
+DistanceLabel.Text = "PARRY DISTANCE : " .. selectedDistance
+DistanceLabel.TextColor3 = THEME.accentSoft
+DistanceLabel.TextSize = 12
+DistanceLabel.TextXAlignment = Enum.TextXAlignment.Left
+DistanceLabel.Font = Enum.Font.RobotoMono
+DistanceLabel.Parent = DistCard
+
+local DistanceButtons = {}
+
+local function refreshDistanceButtons()
+	for d, distanceButton in pairs(DistanceButtons) do
+		distanceButton.BackgroundColor3 = d == selectedDistance
+			and THEME.accent
+			or THEME.idleBtn
+	end
+end
+
+local InfoLabel
+local CycleInfoLabel
+
+local function refreshStatusText()
+	local detectActive = enabled and not cycleEnabled
+	local parryText = detectActive and "ON" or "OFF"
+	local cycleText = cycleEnabled and "ON" or "OFF"
+	StatusLabel.Text = string.format("Detect: %s | Cycle(G): %s", parryText, cycleText)
+	StatusLabel.TextColor3 = (detectActive or cycleEnabled)
+		and Color3.fromRGB(110, 245, 165)
+		or Color3.fromRGB(255, 115, 125)
+
+	if CycleInfoLabel and InfoLabel then
+		if not cycleEnabled then
+			CycleInfoLabel.Text = string.format("G Cycle: OFF | Interval: %.4fs", CYCLE_INTERVAL)
+			CycleInfoLabel.TextColor3 = THEME.accentSoft
+			if enabled then
+				InfoLabel.Text = "Waiting for a red ball..."
+			else
+				InfoLabel.Text = "Auto Parry Disabled"
+			end
+		elseif cycleIsOn then
+			CycleInfoLabel.Text = string.format("G Cycle: ON → F (Detect OFF) | %.4fs", CYCLE_INTERVAL)
+			CycleInfoLabel.TextColor3 = Color3.fromRGB(110, 245, 165)
+			InfoLabel.Text = "G Cycle loop active (Detect paused)"
+		else
+			CycleInfoLabel.Text = string.format("G Cycle: ON (Detect OFF) | %.4fs", CYCLE_INTERVAL)
+			CycleInfoLabel.TextColor3 = Color3.fromRGB(240, 198, 110)
+			InfoLabel.Text = "G Cycle loop active (Detect paused)"
+		end
+	end
+end
+
+local function setSelectedDistance(distance)
+	selectedDistance = distance
+	DistanceLabel.Text = "PARRY DISTANCE : " .. selectedDistance
+	refreshDistanceButtons()
+
+	if cycleEnabled then
+		cycleEnabled = false
+		cycleElapsed = 0
+		cycleIsOn = false
+		table.clear(ballStates)
+		refreshStatusText()
+	end
+end
+
+for i, distance in ipairs(DISTANCES) do
+	local button = Instance.new("TextButton")
+	button.Name = "Distance" .. distance
+	button.Size = UDim2.new(0, 62, 0, 28)
+	button.Position = UDim2.new(0, 10 + (i - 1) * 68, 0, 31)
+	button.BackgroundColor3 = distance == selectedDistance
+		and THEME.accent
+		or THEME.idleBtn
+	button.BorderSizePixel = 0
+	button.Text = tostring(distance)
+	button.TextColor3 = THEME.textMain
+	button.TextSize = 12
+	button.Font = Enum.Font.GothamBold
+	button.Parent = DistCard
+
+	Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+
+	DistanceButtons[distance] = button
+
+	button.MouseButton1Click:Connect(function()
+		setSelectedDistance(distance)
+	end)
+end
+
+-- キーバインド設定カード
+local KeyCard = Instance.new("Frame")
+KeyCard.Size = UDim2.new(1, -24, 0, 68)
+KeyCard.Position = UDim2.new(0, 12, 0, 186)
+KeyCard.BackgroundColor3 = THEME.card
+KeyCard.BorderSizePixel = 0
+KeyCard.Parent = MainFrame
+
+Instance.new("UICorner", KeyCard).CornerRadius = UDim.new(0, 9)
+
+local KeyStroke = Instance.new("UIStroke", KeyCard)
+KeyStroke.Color = Color3.fromRGB(48, 56, 76)
+KeyStroke.Thickness = 1
+
+local KeybindLabel = Instance.new("TextLabel")
+KeybindLabel.Size = UDim2.new(1, -20, 0, 20)
+KeybindLabel.Position = UDim2.new(0, 10, 0, 6)
+KeybindLabel.BackgroundTransparency = 1
+KeybindLabel.Text = "KEYBINDS  (G = Cycle Toggle)"
+KeybindLabel.TextColor3 = THEME.textSub
+KeybindLabel.TextSize = 11
+KeybindLabel.Font = Enum.Font.GothamBold
+KeybindLabel.TextXAlignment = Enum.TextXAlignment.Left
+KeybindLabel.Parent = KeyCard
+
+local KeybindButtons = {}
+
+local function updateKeybindButtons()
+	for distance, button in pairs(KeybindButtons) do
+		button.Text = distance .. ":" .. Keybinds[distance].Name
+	end
+end
+
+for i, distance in ipairs(DISTANCES) do
+	local button = Instance.new("TextButton")
+	button.Name = "Keybind" .. distance
+	button.Size = UDim2.new(0, 62, 0, 28)
+	button.Position = UDim2.new(0, 10 + (i - 1) * 68, 0, 31)
+	button.BackgroundColor3 = THEME.idleBtn
+	button.BorderSizePixel = 0
+	button.Text = distance .. ":" .. Keybinds[distance].Name
+	button.TextColor3 = THEME.textMain
+	button.TextSize = 10
+	button.Font = Enum.Font.GothamBold
+	button.Parent = KeyCard
+
+	Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+
+	KeybindButtons[distance] = button
+
+	button.MouseButton1Click:Connect(function()
+		waitingForKey = distance
+		button.Text = "Press..."
+		button.BackgroundColor3 = THEME.accent
+	end)
+end
+
+-- ドラッグで視野角（FOV）を広げられるバー
+local FovCard = Instance.new("Frame")
+FovCard.Size = UDim2.new(1, -24, 0, 44)
+FovCard.Position = UDim2.new(0, 12, 0, 262)
+FovCard.BackgroundColor3 = THEME.card
+FovCard.BorderSizePixel = 0
+FovCard.Parent = MainFrame
+
+Instance.new("UICorner", FovCard).CornerRadius = UDim.new(0, 9)
+
+local FovStroke = Instance.new("UIStroke", FovCard)
+FovStroke.Color = Color3.fromRGB(48, 56, 76)
+FovStroke.Thickness = 1
+
+local FovTitleLabel = Instance.new("TextLabel")
+FovTitleLabel.Size = UDim2.new(0.55, 0, 0, 16)
+FovTitleLabel.Position = UDim2.new(0, 10, 0, 4)
+FovTitleLabel.BackgroundTransparency = 1
+FovTitleLabel.Text = "FIELD OF VIEW (FOV)"
+FovTitleLabel.TextColor3 = THEME.textSub
+FovTitleLabel.TextSize = 10
+FovTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+FovTitleLabel.Font = Enum.Font.GothamBold
+FovTitleLabel.Parent = FovCard
+
+local FovValueLabel = Instance.new("TextLabel")
+FovValueLabel.Size = UDim2.new(0.4, 0, 0, 16)
+FovValueLabel.Position = UDim2.new(0.58, 0, 0, 4)
+FovValueLabel.BackgroundTransparency = 1
+FovValueLabel.Text = tostring(math.floor(currentFov)) .. "°"
+FovValueLabel.TextColor3 = THEME.accentSoft
+FovValueLabel.TextSize = 11
+FovValueLabel.TextXAlignment = Enum.TextXAlignment.Right
+FovValueLabel.Font = Enum.Font.RobotoMono
+FovValueLabel.Parent = FovCard
+
+local SliderTrack = Instance.new("Frame")
+SliderTrack.Name = "FovSliderTrack"
+SliderTrack.Size = UDim2.new(1, -20, 0, 10)
+SliderTrack.Position = UDim2.new(0, 10, 0, 25)
+SliderTrack.BackgroundColor3 = Color3.fromRGB(15, 18, 26)
+SliderTrack.BorderSizePixel = 0
+SliderTrack.Parent = FovCard
+
+Instance.new("UICorner", SliderTrack).CornerRadius = UDim.new(1, 0)
+
+local SliderFill = Instance.new("Frame")
+SliderFill.Name = "FovSliderFill"
+SliderFill.Size = UDim2.new(0, 0, 1, 0)
+SliderFill.BackgroundColor3 = THEME.accent
+SliderFill.BorderSizePixel = 0
+SliderFill.Parent = SliderTrack
+
+Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
+
+local SliderKnob = Instance.new("Frame")
+SliderKnob.Name = "FovSliderKnob"
+SliderKnob.Size = UDim2.new(0, 16, 0, 16)
+SliderKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+SliderKnob.Position = UDim2.new(0, 0, 0.5, 0)
+SliderKnob.BackgroundColor3 = THEME.textMain
+SliderKnob.BorderSizePixel = 0
+SliderKnob.Parent = SliderTrack
+
+Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
+
+local function applyFovValue(fovVal)
+	currentFov = math.clamp(math.floor(fovVal + 0.5), MIN_FOV, MAX_FOV)
+	local ratio = (currentFov - MIN_FOV) / (MAX_FOV - MIN_FOV)
+	SliderFill.Size = UDim2.new(ratio, 0, 1, 0)
+	SliderKnob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	FovValueLabel.Text = tostring(currentFov) .. "°"
+
+	local cam = workspace.CurrentCamera
+	if cam then
+		cam.FieldOfView = currentFov
+	end
+end
+
+applyFovValue(currentFov)
+
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	local cam = workspace.CurrentCamera
+	if cam then
+		cam.FieldOfView = currentFov
+	end
+end)
+
+local slidingFov = false
+
+local function updateFovFromInputX(inputX)
+	local absPos = SliderTrack.AbsolutePosition.X
+	local absSize = math.max(SliderTrack.AbsoluteSize.X, 1)
+	local ratio = math.clamp((inputX - absPos) / absSize, 0, 1)
+	applyFovValue(MIN_FOV + (MAX_FOV - MIN_FOV) * ratio)
+end
+
+SliderTrack.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		slidingFov = true
+		updateFovFromInputX(input.Position.X)
+	end
+end)
+
+SliderKnob.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		slidingFov = true
+		updateFovFromInputX(input.Position.X)
+	end
+end)
+
+InfoLabel = Instance.new("TextLabel")
+InfoLabel.Size = UDim2.new(1, -24, 0, 20)
+InfoLabel.Position = UDim2.new(0, 12, 0, 312)
+InfoLabel.BackgroundTransparency = 1
+InfoLabel.Text = "Waiting for a red ball..."
+InfoLabel.TextColor3 = THEME.textSub
+InfoLabel.TextSize = 11
+InfoLabel.Font = Enum.Font.Gotham
+InfoLabel.Parent = MainFrame
+
+CycleInfoLabel = Instance.new("TextLabel")
+CycleInfoLabel.Size = UDim2.new(1, -24, 0, 20)
+CycleInfoLabel.Position = UDim2.new(0, 12, 0, 336)
+CycleInfoLabel.BackgroundTransparency = 1
+CycleInfoLabel.Text = string.format("G Cycle: OFF | Interval: %.4fs", CYCLE_INTERVAL)
+CycleInfoLabel.TextColor3 = THEME.accentSoft
+CycleInfoLabel.TextSize = 11
+CycleInfoLabel.Font = Enum.Font.RobotoMono
+CycleInfoLabel.Parent = MainFrame
+
+-- キー入力監視
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+
+	if waitingForKey then
+		local distance = waitingForKey
+
+		if input.KeyCode == Enum.KeyCode.Escape then
+			waitingForKey = nil
+			KeybindLabel.Text = "KEYBINDS  (G = Cycle Toggle)"
+			updateKeybindButtons()
+
+			for _, button in pairs(KeybindButtons) do
+				button.BackgroundColor3 = THEME.idleBtn
+			end
+
+			return
+		end
+
+		for d, key in pairs(Keybinds) do
+			if d ~= distance and key == input.KeyCode then
+				KeybindLabel.Text = "Key already assigned!"
+				return
+			end
+		end
+
+		Keybinds[distance] = input.KeyCode
+		waitingForKey = nil
+
+		KeybindLabel.Text = "KEYBINDS  (G = Cycle Toggle)"
+		updateKeybindButtons()
+
+		for _, button in pairs(KeybindButtons) do
+			button.BackgroundColor3 = THEME.idleBtn
+		end
+
+		return
+	end
+
+	if gameProcessed then
+		return
+	end
+
+	if input.KeyCode == TRIGGER_KEY then
+		cycleEnabled = not cycleEnabled
+		cycleElapsed = 0
+		cycleIsOn = false
+		if not cycleEnabled then
+			table.clear(ballStates)
+		end
+		refreshStatusText()
+		return
+	end
+
+	for distance, key in pairs(Keybinds) do
+		if input.KeyCode == key then
+			setSelectedDistance(distance)
+			break
+		end
+	end
+end)
+
+-- GUIドラッグ＆FOVスライダードラッグ
+local dragging = false
+local dragStart
+local startPosition
+
+TitleBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+		dragging = true
+		dragStart = input.Position
+		startPosition = MainFrame.Position
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+		if slidingFov then
+			updateFovFromInputX(input.Position.X)
+		elseif dragging then
+			local delta = input.Position - dragStart
+
+			MainFrame.Position = UDim2.new(
+				startPosition.X.Scale,
+				startPosition.X.Offset + delta.X,
+				startPosition.Y.Scale,
+				startPosition.Y.Offset + delta.Y
+			)
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+		dragging = false
+		slidingFov = false
+	end
+end)
+
+-- ON/OFF
+ToggleButton.MouseButton1Click:Connect(function()
+	enabled = not enabled
+
+	if enabled then
+		ToggleButton.Text = "DETECT : ON"
+		ToggleButton.BackgroundColor3 = THEME.onGreen
+	else
+		ToggleButton.Text = "DETECT : OFF"
+		ToggleButton.BackgroundColor3 = THEME.offRed
+	end
+
+	refreshStatusText()
+end)
+
+-- サイクル＆ボール監視
+RunService.Heartbeat:Connect(function(dt)
+	if cycleEnabled then
+		cycleElapsed += dt
+		if cycleElapsed >= CYCLE_INTERVAL then
+			cycleElapsed %= CYCLE_INTERVAL
+			cycleIsOn = not cycleIsOn
+			refreshStatusText()
+
+			if cycleIsOn and not isPressing then
+				task.spawn(pressFKeyOnce, 0.01, 0.015)
+			end
+		end
+		return
+	end
+
+	if not enabled then
+		return
+	end
+
+	local rootPart = getRootPart()
+	if not rootPart then
+		return
+	end
+
+	local anyRedBall = false
+	local anyApproachingBall = false
+	local activeBalls = {}
+
+	for _, ball in ipairs(BallsFolder:GetDescendants()) do
+		if ball:IsA("BasePart") then
+			activeBalls[ball] = true
+
+			local distance = (ball.Position - rootPart.Position).Magnitude
+			local state = ballStates[ball]
+
+			if not state then
+				state = {
+					lastDistance = distance,
+					triggered = false
+				}
+				ballStates[ball] = state
+			end
+
+			local isRed = isRedHighlight(ball)
+
+			if not isRed then
+				state.lastDistance = distance
+				state.triggered = false
+				continue
+			end
+
+			anyRedBall = true
+
+			-- 実際に近づいているときだけ接近中とみなす（常時発火を防止）
+			local isGettingCloser = distance < (state.lastDistance - 0.05)
+			state.lastDistance = distance
+
+			if distance > selectedDistance then
+				state.triggered = false
+			end
+
+			if isGettingCloser and distance <= selectedDistance then
+				anyApproachingBall = true
+			end
+
+			if isGettingCloser
+				and distance <= selectedDistance
+				and not state.triggered
+				and not isPressing then
+
+				state.triggered = true
+
+				InfoLabel.Text = "PARRY!"
+				task.spawn(pressFKeyOnce, 0.04, 0.18)
+			end
+		end
+	end
+
+	-- 消えたボールの状態を削除
+	for ball in pairs(ballStates) do
+		if not activeBalls[ball] then
+			ballStates[ball] = nil
+		end
+	end
+
+	if not anyRedBall then
+		InfoLabel.Text = "Waiting for a red ball..."
+	elseif anyApproachingBall then
+		InfoLabel.Text = "Red ball approaching!"
+	else
+		InfoLabel.Text = "Red ball detected..."
+	end
+end)
+
+refreshStatusText()
