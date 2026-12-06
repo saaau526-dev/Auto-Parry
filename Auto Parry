@@ -290,7 +290,42 @@ for i, distance in ipairs(DISTANCES) do
 	end)
 end
 
--- Workspace.Dead の中身が増えたら距離を30に自動で戻す
+-- プレイヤー参加直後のDead増加を除外するための管理
+local JOIN_GRACE_SECONDS = 5.0
+local recentJoinUntil = 0
+local trackedPlayerNames = {}
+
+local function markRecentJoin(player)
+	recentJoinUntil = math.max(recentJoinUntil, os.clock() + JOIN_GRACE_SECONDS)
+	if player then
+		trackedPlayerNames[player.Name] = true
+		trackedPlayerNames[player.DisplayName] = true
+	end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	trackedPlayerNames[plr.Name] = true
+	trackedPlayerNames[plr.DisplayName] = true
+end
+
+Players.PlayerAdded:Connect(function(plr)
+	markRecentJoin(plr)
+end)
+
+local function isPlayerJoinEntry(child)
+	if os.clock() <= recentJoinUntil then
+		return true
+	end
+	if child and trackedPlayerNames[child.Name] then
+		return true
+	end
+	if child and child:IsA("ValueBase") and trackedPlayerNames[tostring(child.Value)] then
+		return true
+	end
+	return false
+end
+
+-- Workspace.Dead の中身が増えたら距離を30に自動で戻す（参加時増加は除外）
 local deadConnection = nil
 local function bindDeadFolder(deadFolder)
 	if deadConnection then
@@ -302,13 +337,13 @@ local function bindDeadFolder(deadFolder)
 	end
 
 	local lastCount = #deadFolder:GetChildren()
-	deadConnection = deadFolder.ChildAdded:Connect(function()
+	deadConnection = deadFolder.ChildAdded:Connect(function(child)
 		local currentCount = #deadFolder:GetChildren()
-		if currentCount > lastCount then
-			lastCount = currentCount
+		local increased = currentCount > lastCount
+		lastCount = currentCount
+
+		if increased and not isPlayerJoinEntry(child) then
 			setSelectedDistance(30)
-		else
-			lastCount = currentCount
 		end
 	end)
 end
