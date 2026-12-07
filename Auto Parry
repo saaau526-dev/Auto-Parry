@@ -88,6 +88,195 @@ local function pressFKeyOnce(holdDuration, cooldownDuration)
 	isPressing = false
 end
 
+-- =========================================================
+-- プレイヤー頭上表示（背景全削除・Ability超巨大化＆影つき）
+-- =========================================================
+local ESP_GUI_NAME = "ParryNexusPlayerTag"
+local playerConnections = {}
+local friendCache = {}
+
+local function isFriendPlayer(player)
+	if player == LocalPlayer then
+		return false
+	end
+	if friendCache[player.UserId] ~= nil then
+		return friendCache[player.UserId]
+	end
+
+	local ok, result = pcall(function()
+		return LocalPlayer:IsFriendsWith(player.UserId)
+	end)
+
+	local isFriend = ok and (result == true)
+	friendCache[player.UserId] = isFriend
+	return isFriend
+end
+
+local function getEquippedAbilityText(player)
+	local attr = player:GetAttribute("EquippedAbility")
+	if attr == nil or tostring(attr) == "" then
+		return "None"
+	end
+	return tostring(attr)
+end
+
+local function getTagAdornee(character)
+	if not character then
+		return nil
+	end
+	return character:FindFirstChild("Head")
+		or character:FindFirstChild("HumanoidRootPart")
+		or character.PrimaryPart
+end
+
+local function clearPlayerTag(character)
+	if not character then
+		return
+	end
+	local existing = character:FindFirstChild(ESP_GUI_NAME)
+	if existing then
+		existing:Destroy()
+	end
+end
+
+local function updatePlayerTag(player, character)
+	if not character then
+		return
+	end
+
+	local adornee = getTagAdornee(character)
+	if not adornee then
+		return
+	end
+
+	local billboard = character:FindFirstChild(ESP_GUI_NAME)
+	if not billboard then
+		billboard = Instance.new("BillboardGui")
+		billboard.Name = ESP_GUI_NAME
+		billboard.Size = UDim2.new(0, 320, 0, 60)
+		billboard.StudsOffset = Vector3.new(0, 3.5, 0)
+		billboard.AlwaysOnTop = true
+		billboard.MaxDistance = 350
+		billboard.Parent = character
+
+		-- Ability表示（上段：超巨大・太字影つき）
+		local abilityLabel = Instance.new("TextLabel")
+		abilityLabel.Name = "AbilityLabel"
+		abilityLabel.Size = UDim2.new(1, 0, 0, 32)
+		abilityLabel.Position = UDim2.new(0, 0, 0, 0)
+		abilityLabel.BackgroundTransparency = 1
+		abilityLabel.TextSize = 22
+		abilityLabel.Font = Enum.Font.GothamBlack
+		abilityLabel.TextStrokeTransparency = 0
+		abilityLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+		abilityLabel.Parent = billboard
+
+		-- 名前表示（下段）
+		local nameLabel = Instance.new("TextLabel")
+		nameLabel.Name = "NameLabel"
+		nameLabel.Size = UDim2.new(1, 0, 0, 22)
+		nameLabel.Position = UDim2.new(0, 0, 0, 33)
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.TextSize = 13
+		nameLabel.Font = Enum.Font.GothamBold
+		nameLabel.TextStrokeTransparency = 0.1
+		nameLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+		nameLabel.Parent = billboard
+	end
+
+	billboard.Adornee = adornee
+
+	local abilityLabel = billboard:FindFirstChild("AbilityLabel")
+	local nameLabel = billboard:FindFirstChild("NameLabel")
+
+	local isFriend = isFriendPlayer(player)
+	local abilityText = getEquippedAbilityText(player)
+
+	if abilityLabel then
+		abilityLabel.Text = "[" .. abilityText .. "]"
+		if abilityText == "None" then
+			abilityLabel.TextColor3 = Color3.fromRGB(160, 160, 160)
+		elseif isFriend then
+			abilityLabel.TextColor3 = Color3.fromRGB(255, 220, 50)
+		else
+			abilityLabel.TextColor3 = Color3.fromRGB(255, 75, 75)
+		end
+	end
+
+	if nameLabel then
+		if isFriend then
+			nameLabel.Text = "★ [FRIEND] " .. player.DisplayName
+			nameLabel.TextColor3 = Color3.fromRGB(90, 255, 160)
+		elseif player == LocalPlayer then
+			nameLabel.Text = "[YOU] " .. player.DisplayName
+			nameLabel.TextColor3 = Color3.fromRGB(120, 200, 255)
+		else
+			nameLabel.Text = player.DisplayName
+			nameLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+		end
+	end
+end
+
+local function cleanupPlayerConnections(player)
+	local conns = playerConnections[player]
+	if conns then
+		for _, conn in ipairs(conns) do
+			conn:Disconnect()
+		end
+		playerConnections[player] = nil
+	end
+end
+
+local function setupPlayerTracker(player)
+	if player == LocalPlayer then
+		return
+	end
+
+	cleanupPlayerConnections(player)
+	local conns = {}
+
+	local function refreshCurrentChar()
+		if player.Character then
+			updatePlayerTag(player, player.Character)
+		end
+	end
+
+	table.insert(conns, player.CharacterAdded:Connect(function(char)
+		task.defer(function()
+			updatePlayerTag(player, char)
+		end)
+		table.insert(conns, char.ChildAdded:Connect(function(child)
+			if child.Name == "Head" or child.Name == "HumanoidRootPart" then
+				updatePlayerTag(player, char)
+			end
+		end))
+	end))
+
+	table.insert(conns, player.CharacterRemoving:Connect(function(char)
+		clearPlayerTag(char)
+	end))
+
+	table.insert(conns, player:GetAttributeChangedSignal("EquippedAbility"):Connect(function()
+		refreshCurrentChar()
+	end))
+
+	playerConnections[player] = conns
+	refreshCurrentChar()
+end
+
+for _, player in ipairs(Players:GetPlayers()) do
+	setupPlayerTracker(player)
+end
+
+Players.PlayerAdded:Connect(function(player)
+	setupPlayerTracker(player)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	cleanupPlayerConnections(player)
+	friendCache[player.UserId] = nil
+end)
+
 -- カラーパレット
 local THEME = {
 	bgTop = Color3.fromRGB(22, 26, 36),
@@ -701,7 +890,7 @@ RunService.Heartbeat:Connect(function(dt)
 
 			anyRedBall = true
 
-			-- 実際に近づいているときだけ接近中とみなす（常時発火を防止）
+			-- 実際に近づいているときだけ接近中とみなす（常時誤発火を防ぐ）
 			local isGettingCloser = distance < (state.lastDistance - 0.05)
 			state.lastDistance = distance
 
